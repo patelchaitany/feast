@@ -221,10 +221,13 @@ def test_get_online_features_pages_through_sequence(redis_port, tmp_path):
         "sequence_offset": 1,
     }
     expected = {
-        "driver_id": [1001],
-        "trips__trips": [[2, 1]],
-        "trips__trips__timestamps": [[times[1], times[0]]],
+        "trips": [
+            [
+                {"event_timestamp": times[1], "trips__trips": 2},
+                {"event_timestamp": times[0], "trips__trips": 1},
+            ]
+        ]
     }
-    assert store.get_online_features(**request).to_dict() == expected
+    assert store.get_online_features(**request).to_sequences() == expected
     response = asyncio.run(store.get_online_features_async(**request))
-    assert response.to_dict() == expected
+    assert response.to_sequences() == expected

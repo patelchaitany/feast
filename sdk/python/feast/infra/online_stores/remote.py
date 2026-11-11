@@ -55,9 +55,11 @@ from feast.protos.feast.core.StreamFeatureView_pb2 import (
     StreamFeatureView as StreamFeatureViewProto,
 )
 from feast.protos.feast.serving.ServingService_pb2 import (
+    EntitySequence,
     FieldStatus,
     GetOnlineFeaturesResponse,
     GetOnlineFeaturesResponseMetadata,
+    SequenceEvent,
 )
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import RepeatedValue
@@ -69,10 +71,7 @@ from feast.type_map import (
     feast_value_type_to_python_type,
     python_values_to_proto_values,
 )
-from feast.utils import (
-    SEQUENCE_TIMESTAMPS_SUFFIX,
-    _get_feature_view_vector_field_metadata,
-)
+from feast.utils import _get_feature_view_vector_field_metadata
 from feast.value_type import ValueType
 
 logger = logging.getLogger(__name__)
@@ -302,12 +301,9 @@ class RemoteOnlineStore(OnlineStore):
 
         resp_json = response.json()
         # A feature server without sequence support ignores the sequence fields
-        # and returns latest values. A server with it returns timestamp columns or
+        # and returns latest values. A server with it returns "sequences" or
         # rejects the request, so their absence means the server is too old.
-        feature_names = resp_json.get("metadata", {}).get("feature_names", [])
-        if sequence_length > 1 and not any(
-            name.endswith(SEQUENCE_TIMESTAMPS_SUFFIX) for name in feature_names
-        ):
+        if sequence_length > 1 and not resp_json.get("sequences"):
             raise RuntimeError(
                 "The remote feature server ignored sequence_length and returned "
                 "latest values. Upgrade it to a Feast version that supports "
@@ -348,8 +344,38 @@ class RemoteOnlineStore(OnlineStore):
                 fv.event_timestamps.append(ts)
             proto.results.append(fv)
 
+        for sequence in resp_json.get("sequences") or []:
+            proto.sequences.append(
+                EntitySequence(
+                    feature_view=sequence.get("feature_view", ""),
+                    entity_key=self._json_values_to_protos(
+                        sequence.get("entity_key", {})
+                    ),
+                    events=[
+                        SequenceEvent(
+                            event_timestamp_ms=event["event_timestamp_ms"],
+                            features=self._json_values_to_protos(
+                                event.get("features", {})
+                            ),
+                        )
+                        for event in sequence.get("events", [])
+                    ],
+                    total_count=sequence.get("total_count", 0),
+                )
+            )
+
         proto.status = True
         return OnlineResponse(proto)
+
+    @staticmethod
+    def _json_values_to_protos(values: Dict[str, Any]) -> Dict[str, ValueProto]:
+        """Convert the native JSON values of a feature server response to protos."""
+        return {
+            name: ValueProto()
+            if value is None
+            else python_values_to_proto_values([value])[0]
+            for name, value in values.items()
+        }
 
     def online_write_batch(
         self,
